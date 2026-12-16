@@ -1,9 +1,4 @@
-name: Build APK
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+workflow_dispatch:
 
 permissions:
   contents: write
@@ -26,15 +21,5 @@ jobs:
       - name: Create Android project
         run: flutter create . --platforms=android --org com.sinal --project-name sinal_archives
 
-      - name: Set app name
-        run: sed -i 's/android:label="sinal_archives"/android:label="SINAL ARCHIVES"/' android/app/src/main/AndroidManifest.xml
-
-      - name: Build APK
-        run: flutter build apk --release
-
-      - name: Publish APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp build/app/outputs/flutter-apk/app-release.apk SINAL-ARCHIVES-test.apk
+      - name: Set app AL-ARCHIVES-test.apk
           gh release create "test-${{ github.run_number }}" SINAL-ARCHIVES-test.apk --title "Test ${{ github.run_number }}" --notes "APK de test"
