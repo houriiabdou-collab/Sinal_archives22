@@ -1,4 +1,9 @@
-workflow_dispatch:
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,5 +26,21 @@ jobs:
       - name: Create Android project
         run: flutter create . --platforms=android --org com.sinal --project-name sinal_archives
 
-      - name: Set app AL-ARCHIVES-test.apk
-          gh release create "test-${{ github.run_number }}" SINAL-ARCHIVES-test.apk --title "Test ${{ github.run_number }}" --notes "APK de test"
+      - name: Set app name
+        run: sed -i 's/android:label="sinal_archives"/android:label="SINAL ARCHIVES"/' android/app/src/main/AndroidManifest.xml
+
+      - name: Build APK
+        run: flutter build apk --release --build-number=${{ github.run_number }}
+
+      - name: Sign APK
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -n 1)
+          $APKSIGNER sign --ks signing/sinal.p12 --ks-key-alias sinal --ks-pass env:KEY_PASSWORD --out SINAL-ARCHIVES.apk build/app/outputs/flutter-apk/app-release.apk
+          $APKSIGNER verify SINAL-ARCHIVES.apk
+
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ github.run_number }}" SINAL-ARCHIVES.apk --title "Version ${{ github.run_number }}" --notes "APK signé"
