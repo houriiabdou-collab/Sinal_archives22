@@ -12,6 +12,813 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Write V9 stage B1 files
+        run: |
+          mkdir -p lib/db lib/l10n lib/widgets lib/screens
+
+          cat > lib/l10n/strings.dart <<'EOF'
+          const texts = <String, List<String>>{
+            'app': ['SINAL ARCHIVES', 'SINAL ARCHIVES'],
+            'tagline': ['التسيير الوثائقي الذكي', 'Gestion Documentaire Intelligente'],
+            'loading': ['جارٍ التحميل...', 'Chargement...'],
+            'secure': ['أمّن دخولك', 'Sécurisez votre accès'],
+            'create': ['أنشئ رمز PIN', 'Créez votre code PIN'],
+            'pinHint': ['(من 4 إلى 6 أرقام)', '(4 à 6 chiffres)'],
+            'confirm': ['أعد كتابة الرمز', 'Confirmez le code'],
+            'short': ['الرمز قصير (4 أرقام على الأقل)', 'Code trop court (4 chiffres minimum)'],
+            'mismatch': ['الرمزان غير متطابقين', 'Les codes sont différents'],
+            'recovery': ['رمز الاسترجاع', 'Code de récupération'],
+            'recoveryHelp': [
+              'اكتبه في ورقة. تحتاجه إذا نسيت رمز PIN.',
+              'Notez-le sur papier. Il sert si vous oubliez le PIN.'
+            ],
+            'noted': ['كتبته', "C'est noté"],
+            'enterPin': ['أدخل رمز PIN', 'Entrez votre code PIN'],
+            'enterRecovery': ['أدخل رمز الاسترجاع', 'Code de récupération'],
+            'wrong': ['رمز خاطئ', 'Code incorrect'],
+            'wait': ['محاولات كثيرة، انتظر 30 ثانية', 'Attendez 30 secondes'],
+            'forgot': ['نسيت الرمز؟', 'Code oublié ?'],
+            'back': ['رجوع', 'Retour'],
+            'home': ['لوحة التحكم', 'Tableau de bord'],
+            'hello': ['مرحباً', 'Bonjour'],
+            'welcome': ['أهلاً بك في فضاء الأرشيف الخاص بك.', 'Bienvenue dans votre espace archives.'],
+            'boxesLabel': ['علب', 'Boîtes'],
+            'docsLabel': ['وثائق', 'Documents'],
+            'mainModules': ['الوحدات الرئيسية', 'Modules principaux'],
+            'navHome': ['الرئيسية', 'Accueil'],
+            'navSearch': ['بحث', 'Recherche'],
+            'navReports': ['تقارير', 'Rapports'],
+            'navProfile': ['الملف', 'Profil'],
+            'soon': ['قريبا', 'Bientôt'],
+            'inventory': ['جرد الأرشيف', 'Inventaire'],
+            'boxes': ['الملفات والعلب', 'Boîtes et dossiers'],
+            'numbering': ['التصنيف والترقيم', 'Classement et numérotation'],
+            'services': ['المصالح', 'Services'],
+            'digital': ['الأرشيف الرقمي', 'Archives numériques'],
+            'movements': ['الدخول والخروج', 'Entrées et sorties'],
+            'disposal': ['الإتلاف والتقارير', 'Élimination et rapports'],
+          };
+          EOF
+
+          cat > lib/widgets/common.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          const blue = Color(0xFF0D47A1);
+          const navy = Color(0xFF0A1F5C);
+          const lightBg = Color(0xFFF2F6FD);
+
+          const blueGradient = BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFF1976D2), navy],
+            ),
+          );
+
+          const titleStyle =
+              TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: navy);
+          EOF
+
+          cat > lib/db/stats.dart <<'EOF'
+          import 'package:sqflite/sqflite.dart';
+
+          import 'app_database.dart';
+
+          Future<Map<String, int>> loadCounts() async {
+            final db = AppDatabase.db;
+            final boxes = Sqflite.firstIntValue(
+                    await db.rawQuery('SELECT COUNT(*) FROM boxes')) ??
+                0;
+            final docs = Sqflite.firstIntValue(await db
+                    .rawQuery('SELECT COALESCE(SUM(folder_count), 0) FROM boxes')) ??
+                0;
+            return {'boxes': boxes, 'documents': docs};
+          }
+          EOF
+
+          cat > lib/widgets/pin_pad.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import 'common.dart';
+
+          class PinPad extends StatelessWidget {
+            const PinPad({
+              super.key,
+              required this.value,
+              required this.maxLength,
+              required this.onChanged,
+              required this.onSubmit,
+              this.enabled = true,
+            });
+
+            final String value;
+            final int maxLength;
+            final ValueChanged<String> onChanged;
+            final VoidCallback onSubmit;
+            final bool enabled;
+
+            void _add(String d) {
+              if (value.length < maxLength) onChanged(value + d);
+            }
+
+            void _back() {
+              if (value.isNotEmpty) {
+                onChanged(value.substring(0, value.length - 1));
+              }
+            }
+
+            Widget _key(Widget child, VoidCallback onTap,
+                {Color color = Colors.white}) {
+              return Padding(
+                padding: const EdgeInsets.all(6),
+                child: Material(
+                  color: color,
+                  elevation: 2,
+                  borderRadius: BorderRadius.circular(18),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: enabled ? onTap : null,
+                    child: SizedBox(width: 76, height: 58, child: Center(child: child)),
+                  ),
+                ),
+              );
+            }
+
+            Widget _digit(String d) => _key(
+                  Text(d,
+                      style: const TextStyle(
+                          fontSize: 26, fontWeight: FontWeight.w600, color: navy)),
+                  () => _add(d),
+                );
+
+            @override
+            Widget build(BuildContext context) {
+              return Directionality(
+                textDirection: TextDirection.ltr,
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (var i = 0; i < maxLength; i++)
+                          Container(
+                            margin: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 16),
+                            width: 16,
+                            height: 16,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: i < value.length ? blue : Colors.transparent,
+                              border: Border.all(color: blue, width: 2),
+                            ),
+                          ),
+                      ],
+                    ),
+                    for (final row in const [
+                      ['1', '2', '3'],
+                      ['4', '5', '6'],
+                      ['7', '8', '9'],
+                    ])
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [for (final d in row) _digit(d)],
+                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        _key(const Icon(Icons.backspace_outlined, color: navy), _back),
+                        _digit('0'),
+                        _key(const Icon(Icons.check, color: Colors.white), onSubmit,
+                            color: blue),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class PinShell extends StatelessWidget {
+            const PinShell({super.key, required this.app, required this.children});
+
+            final AppState app;
+            final List<Widget> children;
+
+            @override
+            Widget build(BuildContext context) {
+              const white = TextStyle(color: Colors.white);
+              return Scaffold(
+                backgroundColor: navy,
+                body: SafeArea(
+                  child: Column(
+                    children: [
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton(
+                          onPressed: app.toggleLang,
+                          child: Text(app.lang == 'ar' ? 'Français' : 'العربية',
+                              style: white),
+                        ),
+                      ),
+                      const Icon(Icons.inventory_2, size: 56, color: Colors.white),
+                      const SizedBox(height: 8),
+                      const Text('SINAL ARCHIVES',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold)),
+                      Text(app.t('secure'),
+                          style: const TextStyle(color: Colors.white70)),
+                      const SizedBox(height: 16),
+                      Expanded(
+                        child: Container(
+                          width: double.infinity,
+                          decoration: const BoxDecoration(
+                            color: lightBg,
+                            borderRadius:
+                                BorderRadius.vertical(top: Radius.circular(32)),
+                          ),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(children: children),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/splash_screen.dart <<'EOF'
+          import 'dart:async';
+
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../widgets/common.dart';
+
+          class SplashScreen extends StatefulWidget {
+            const SplashScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<SplashScreen> createState() => _SplashState();
+          }
+
+          class _SplashState extends State<SplashScreen> {
+            Timer? timer;
+
+            @override
+            void initState() {
+              super.initState();
+              timer = Timer(const Duration(milliseconds: 1800), widget.app.endSplash);
+            }
+
+            @override
+            void dispose() {
+              timer?.cancel();
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                body: Container(
+                  width: double.infinity,
+                  decoration: blueGradient,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(28),
+                        decoration: const BoxDecoration(
+                            shape: BoxShape.circle, color: Colors.white24),
+                        child: const Icon(Icons.inventory_2,
+                            size: 80, color: Colors.white),
+                      ),
+                      const SizedBox(height: 24),
+                      const Text('SINAL',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 44,
+                              fontWeight: FontWeight.w800)),
+                      const Text('ARCHIVES',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 32,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 3)),
+                      const SizedBox(height: 8),
+                      Text(widget.app.t('tagline'),
+                          style: const TextStyle(color: Colors.white70)),
+                      const SizedBox(height: 48),
+                      const SizedBox(
+                        width: 200,
+                        child: LinearProgressIndicator(
+                            color: Colors.white, backgroundColor: Colors.white24),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(widget.app.t('loading'),
+                          style: const TextStyle(color: Colors.white)),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/setup_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../db/app_database.dart';
+          import '../security/pin_hasher.dart';
+          import '../widgets/common.dart';
+          import '../widgets/pin_pad.dart';
+
+          class SetupScreen extends StatefulWidget {
+            const SetupScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<SetupScreen> createState() => _SetupState();
+          }
+
+          class _SetupState extends State<SetupScreen> {
+            String entry = '';
+            String? firstPin;
+            String? recovery;
+            String? error;
+            bool busy = false;
+
+            void submit() {
+              if (entry.length < 4) {
+                setState(() => error = 'short');
+                return;
+              }
+              if (firstPin == null) {
+                setState(() {
+                  firstPin = entry;
+                  entry = '';
+                  error = null;
+                });
+              } else if (firstPin == entry) {
+                setState(() {
+                  recovery = PinHasher.randomDigits(8);
+                  error = null;
+                });
+              } else {
+                setState(() {
+                  firstPin = null;
+                  entry = '';
+                  error = 'mismatch';
+                });
+              }
+            }
+
+            Future<void> finish() async {
+              if (busy) return;
+              setState(() => busy = true);
+              final salt = PinHasher.randomDigits(16);
+              const v = PinHasher.currentVersion;
+              final pinHash = await PinHasher.hashAsync(firstPin!, salt, v);
+              final recoveryHash = await PinHasher.hashAsync(recovery!, salt, v);
+              await widget.app.save({
+                'salt': salt,
+                'pin': pinHash,
+                'pinKdf': v,
+                'recovery': recoveryHash,
+                'recoveryKdf': v,
+                'fails': '0',
+              });
+              await AppDatabase.log('setup', 'PIN créé');
+              widget.app.open();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final t = widget.app.t;
+              if (recovery != null) {
+                return PinShell(app: widget.app, children: [
+                  Text(t('recovery'), style: titleStyle),
+                  const SizedBox(height: 16),
+                  Text(recovery!,
+                      style: const TextStyle(
+                          fontSize: 36, letterSpacing: 4, color: blue)),
+                  const SizedBox(height: 16),
+                  Text(t('recoveryHelp'), textAlign: TextAlign.center),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                      onPressed: busy ? null : finish, child: Text(t('noted'))),
+                ]);
+              }
+              return PinShell(app: widget.app, children: [
+                Text(t(firstPin == null ? 'create' : 'confirm'), style: titleStyle),
+                Text(t('pinHint')),
+                PinPad(
+                  value: entry,
+                  maxLength: 6,
+                  onChanged: (v) => setState(() {
+                    entry = v;
+                    error = null;
+                  }),
+                  onSubmit: submit,
+                ),
+                if (error != null)
+                  Text(t(error!), style: const TextStyle(color: Colors.red)),
+              ]);
+            }
+          }
+          EOF
+
+          cat > lib/screens/lock_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../db/app_database.dart';
+          import '../security/pin_hasher.dart';
+          import '../widgets/common.dart';
+          import '../widgets/pin_pad.dart';
+
+          class LockScreen extends StatefulWidget {
+            const LockScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<LockScreen> createState() => _LockState();
+          }
+
+          class _LockState extends State<LockScreen> {
+            String entry = '';
+            bool recovering = false;
+            bool busy = false;
+            String? error;
+
+            Future<void> submit() async {
+              if (busy || entry.isEmpty) return;
+              final app = widget.app;
+              final s = app.settings;
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now < int.parse(s['lockedUntil'] ?? '0')) {
+                setState(() => error = 'wait');
+                return;
+              }
+              setState(() => busy = true);
+              final field = recovering ? 'recovery' : 'pin';
+              final kdf = s['${field}Kdf'] ?? PinHasher.legacyVersion;
+              final salt = s['salt']!;
+              final code = entry;
+              final h = await PinHasher.hashAsync(code, salt, kdf);
+              if (!mounted) return;
+              if (PinHasher.same(h, s[field] ?? '')) {
+                final updates = <String, String>{'fails': '0'};
+                // Migration silencieuse de l'ancien PIN vers PBKDF2.
+                if (!recovering && kdf != PinHasher.currentVersion) {
+                  updates['pin'] = await PinHasher.hashAsync(
+                      code, salt, PinHasher.currentVersion);
+                  updates['pinKdf'] = PinHasher.currentVersion;
+                }
+                await app.save(updates);
+                await AppDatabase.log(recovering ? 'recovery' : 'login');
+                if (recovering) {
+                  app.forgetPin();
+                } else {
+                  app.open();
+                }
+                return;
+              }
+              final fails = int.parse(s['fails'] ?? '0') + 1;
+              final blocked = fails % 5 == 0;
+              await app.save({
+                'fails': '$fails',
+                if (blocked) 'lockedUntil': '${now + 30000}',
+              });
+              await AppDatabase.log('login_failed', 'tentative $fails');
+              if (!mounted) return;
+              setState(() {
+                entry = '';
+                busy = false;
+                error = blocked ? 'wait' : 'wrong';
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final t = widget.app.t;
+              return PinShell(app: widget.app, children: [
+                Text(t(recovering ? 'enterRecovery' : 'enterPin'), style: titleStyle),
+                PinPad(
+                  value: entry,
+                  maxLength: recovering ? 8 : 6,
+                  enabled: !busy,
+                  onChanged: (v) => setState(() {
+                    entry = v;
+                    error = null;
+                  }),
+                  onSubmit: submit,
+                ),
+                if (error != null)
+                  Text(t(error!), style: const TextStyle(color: Colors.red)),
+                TextButton(
+                  onPressed: () => setState(() {
+                    recovering = !recovering;
+                    error = null;
+                    entry = '';
+                  }),
+                  child: Text(t(recovering ? 'back' : 'forgot')),
+                ),
+              ]);
+            }
+          }
+          EOF
+
+          cat > lib/screens/home_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../db/stats.dart';
+          import '../widgets/common.dart';
+
+          class HomeScreen extends StatefulWidget {
+            const HomeScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<HomeScreen> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<HomeScreen> {
+            static const modules = <String, IconData>{
+              'inventory': Icons.list_alt,
+              'boxes': Icons.inventory_2,
+              'numbering': Icons.tag,
+              'services': Icons.apartment,
+              'digital': Icons.cloud_upload_outlined,
+              'movements': Icons.swap_horiz,
+              'disposal': Icons.delete_sweep_outlined,
+            };
+
+            late final Future<Map<String, int>> counts = loadCounts();
+            int tab = 0;
+
+            void soon() {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(widget.app.t('soon'))));
+            }
+
+            Widget stat(IconData icon, String label, int? value) => Expanded(
+                  child: Card(
+                    color: Colors.white,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          Icon(icon, size: 36, color: blue),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(value?.toString() ?? '…',
+                                    style: const TextStyle(
+                                        fontSize: 26,
+                                        fontWeight: FontWeight.bold,
+                                        color: navy)),
+                                Text(label),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+
+            @override
+            Widget build(BuildContext context) {
+              final t = widget.app.t;
+              return Scaffold(
+                backgroundColor: lightBg,
+                appBar: widget.app.bar('app', canLock: true),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                            colors: [Color(0xFF1976D2), navy]),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${t('hello')} 👋',
+                              style: const TextStyle(
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white)),
+                          const SizedBox(height: 4),
+                          Text(t('welcome'),
+                              style: const TextStyle(color: Colors.white70)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FutureBuilder<Map<String, int>>(
+                      future: counts,
+                      builder: (context, snap) {
+                        final data = snap.data;
+                        return Row(
+                          children: [
+                            stat(Icons.inventory_2, t('boxesLabel'), data?['boxes']),
+                            const SizedBox(width: 8),
+                            stat(Icons.description, t('docsLabel'),
+                                data?['documents']),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+                    Text(t('mainModules'), style: titleStyle),
+                    const SizedBox(height: 8),
+                    GridView.count(
+                      crossAxisCount: 2,
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 1.4,
+                      children: [
+                        for (final m in modules.entries)
+                          Card(
+                            color: Colors.white,
+                            child: InkWell(
+                              onTap: soon,
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(m.value, size: 38, color: blue),
+                                    const SizedBox(height: 8),
+                                    Text(t(m.key), textAlign: TextAlign.center),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+                bottomNavigationBar: NavigationBar(
+                  selectedIndex: tab,
+                  onDestinationSelected: (i) {
+                    setState(() => tab = i);
+                    if (i != 0) soon();
+                  },
+                  destinations: [
+                    NavigationDestination(
+                        icon: const Icon(Icons.home_outlined),
+                        selectedIcon: const Icon(Icons.home),
+                        label: t('navHome')),
+                    NavigationDestination(
+                        icon: const Icon(Icons.search), label: t('navSearch')),
+                    NavigationDestination(
+                        icon: const Icon(Icons.bar_chart), label: t('navReports')),
+                    NavigationDestination(
+                        icon: const Icon(Icons.person_outline),
+                        label: t('navProfile')),
+                  ],
+                ),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/app.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter_localizations/flutter_localizations.dart';
+
+          import 'db/app_database.dart';
+          import 'l10n/strings.dart';
+          import 'screens/home_screen.dart';
+          import 'screens/lock_screen.dart';
+          import 'screens/setup_screen.dart';
+          import 'screens/splash_screen.dart';
+          import 'widgets/common.dart';
+
+          class SinalApp extends StatefulWidget {
+            const SinalApp(this.settings, {super.key});
+            final Map<String, String> settings;
+
+            @override
+            State<SinalApp> createState() => AppState();
+          }
+
+          class AppState extends State<SinalApp> with WidgetsBindingObserver {
+            late String lang = widget.settings['lang'] ?? 'ar';
+            bool unlocked = false;
+            bool splashDone = false;
+
+            Map<String, String> get settings => widget.settings;
+            String t(String key) => texts[key]![lang == 'ar' ? 0 : 1];
+
+            @override
+            void initState() {
+              super.initState();
+              WidgetsBinding.instance.addObserver(this);
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.paused) lock();
+            }
+
+            void endSplash() => setState(() => splashDone = true);
+            void lock() => setState(() => unlocked = false);
+            void open() => setState(() => unlocked = true);
+            void forgetPin() => setState(() => settings.remove('pin'));
+
+            Future<void> save(Map<String, String> values) async {
+              await AppDatabase.saveSettings(values);
+              settings.addAll(values);
+            }
+
+            void toggleLang() {
+              setState(() => lang = lang == 'ar' ? 'fr' : 'ar');
+              save({'lang': lang});
+            }
+
+            AppBar bar(String title, {bool canLock = false}) => AppBar(
+                  title: Text(t(title)),
+                  actions: [
+                    TextButton(
+                      onPressed: toggleLang,
+                      child: Text(lang == 'ar' ? 'Français' : 'العربية',
+                          style: const TextStyle(color: Colors.white)),
+                    ),
+                    if (canLock)
+                      IconButton(onPressed: lock, icon: const Icon(Icons.lock)),
+                  ],
+                );
+
+            Widget currentScreen() {
+              if (!splashDone) return SplashScreen(this);
+              if (!settings.containsKey('pin')) return SetupScreen(this);
+              return unlocked ? HomeScreen(this) : LockScreen(this);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'SINAL ARCHIVES',
+                debugShowCheckedModeBanner: false,
+                locale: Locale(lang),
+                supportedLocales: const [Locale('ar'), Locale('fr')],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                theme: ThemeData(
+                  colorScheme: ColorScheme.fromSeed(seedColor: blue),
+                  appBarTheme: const AppBarTheme(
+                      backgroundColor: blue, foregroundColor: Colors.white),
+                ),
+                home: currentScreen(),
+              );
+            }
+          }
+          EOF
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add -A
+          git commit -m "V9 etape B1: splash, clavier PIN, tableau de bord"
+          git push: Apply V9
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
       - name: Write V9 stage A files
         run: |
           mkdir -p lib/db lib/security lib/l10n lib/widgets lib/screens test
