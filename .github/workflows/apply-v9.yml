@@ -1,0 +1,710 @@
+name: Apply V9
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Write V9 stage A files
+        run: |
+          mkdir -p lib/db lib/security lib/l10n lib/widgets lib/screens test
+
+          cat > pubspec.yaml <<'EOF'
+          name: sinal_archives
+          description: SINAL ARCHIVES - gestion des archives
+          publish_to: none
+          version: 1.0.0+1
+
+          environment:
+            sdk: ^3.5.0
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            flutter_localizations:
+              sdk: flutter
+            sqflite: ^2.4.0
+            crypto: ^3.0.0
+
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+            flutter_lints: ^5.0.0
+
+          flutter:
+            uses-material-design: true
+          EOF
+
+          cat > README.md <<'EOF'
+          # SINAL ARCHIVES
+
+          Application Android hors ligne de gestion des archives (Flutter + SQLite).
+          Francais / Arabe. Code PIN protege par PBKDF2.
+
+          - lib/db : base SQLite et migrations
+          - lib/security : hachage du PIN
+          - lib/screens : ecrans
+          - lib/l10n : textes AR/FR
+          EOF
+
+          cat > lib/main.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import 'app.dart';
+          import 'db/app_database.dart';
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            await AppDatabase.open();
+            final settings = await AppDatabase.loadSettings();
+            runApp(SinalApp(settings));
+          }
+          EOF
+
+          cat > lib/security/pin_hasher.dart <<'EOF'
+          import 'dart:convert';
+          import 'dart:math';
+          import 'dart:typed_data';
+
+          import 'package:crypto/crypto.dart';
+          import 'package:flutter/foundation.dart';
+
+          class PinHasher {
+            PinHasher._();
+
+            static const int iterations = 60000;
+            static const String legacyVersion = 'v1';
+            static const String currentVersion = 'v2';
+
+            static String randomDigits(int n) {
+              final r = Random.secure();
+              return List.generate(n, (_) => r.nextInt(10)).join();
+            }
+
+            /// Ancien format (v1) : garde pour migrer les PIN existants.
+            static String legacyHash(String text, String salt) {
+              List<int> bytes = utf8.encode('$salt$text');
+              for (var i = 0; i < 10000; i++) {
+                bytes = sha256.convert(bytes).bytes;
+              }
+              return base64Encode(bytes);
+            }
+
+            /// PBKDF2-HMAC-SHA256, sortie de 32 octets.
+            static List<int> pbkdf2Bytes(String text, String salt, int rounds) {
+              final hmac = Hmac(sha256, utf8.encode(text));
+              final saltBytes = utf8.encode(salt);
+              final block = Uint8List(saltBytes.length + 4);
+              block.setRange(0, saltBytes.length, saltBytes);
+              block[saltBytes.length + 3] = 1;
+              var u = hmac.convert(block).bytes;
+              final result = List<int>.from(u);
+              for (var i = 1; i < rounds; i++) {
+                u = hmac.convert(u).bytes;
+                for (var j = 0; j < result.length; j++) {
+                  result[j] ^= u[j];
+                }
+              }
+              return result;
+            }
+
+            static String hash(String text, String salt, String version) {
+              if (version == currentVersion) {
+                return base64Encode(pbkdf2Bytes(text, salt, iterations));
+              }
+              return legacyHash(text, salt);
+            }
+
+            /// Calcul dans un isolate pour ne pas figer l'ecran.
+            static Future<String> hashAsync(
+                    String text, String salt, String version) =>
+                compute(_hashTask, [text, salt, version]);
+
+            static bool same(String a, String b) {
+              if (a.length != b.length) {
+                return false;
+              }
+              var diff = 0;
+              for (var i = 0; i < a.length; i++) {
+                diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+              }
+              return diff == 0;
+            }
+          }
+
+          String _hashTask(List<String> a) => PinHasher.hash(a[0], a[1], a[2]);
+          EOF
+
+          cat > lib/db/app_database.dart <<'EOF'
+          import 'package:sqflite/sqflite.dart';
+
+          /// Base SQLite avec migrations. Pour changer le schema :
+          /// augmenter [version] et ajouter une etape dans [_steps].
+          class AppDatabase {
+            AppDatabase._();
+
+            static const int version = 2;
+            static late Database db;
+
+            static final Map<int, Future<void> Function(Database)> _steps = {
+              2: _toV2,
+            };
+
+            static Future<void> open() async {
+              db = await openDatabase(
+                '${await getDatabasesPath()}/sinal.db',
+                version: version,
+                onConfigure: (d) => d.execute('PRAGMA foreign_keys = ON'),
+                onCreate: (d, v) async {
+                  await d.execute(
+                      'CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+                  await _migrate(d, 1, v);
+                },
+                onUpgrade: (d, from, to) => _migrate(d, from, to),
+              );
+            }
+
+            static Future<void> _migrate(Database d, int from, int to) async {
+              for (var v = from + 1; v <= to; v++) {
+                final step = _steps[v];
+                if (step != null) {
+                  await step(d);
+                }
+              }
+            }
+
+            static Future<void> _toV2(Database d) async {
+              await d.execute('''
+                CREATE TABLE services (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  code TEXT,
+                  name TEXT NOT NULL UNIQUE
+                )''');
+              await d.execute('''
+                CREATE TABLE boxes (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  code TEXT NOT NULL UNIQUE,
+                  title TEXT NOT NULL,
+                  service_id INTEGER REFERENCES services(id),
+                  year_from INTEGER,
+                  year_to INTEGER,
+                  doc_type TEXT,
+                  location TEXT,
+                  status TEXT NOT NULL DEFAULT 'actif',
+                  folder_count INTEGER NOT NULL DEFAULT 0,
+                  mixed INTEGER NOT NULL DEFAULT 0,
+                  notes TEXT,
+                  created_at TEXT NOT NULL
+                )''');
+              await d.execute('''
+                CREATE TABLE box_contents (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  box_id INTEGER NOT NULL REFERENCES boxes(id) ON DELETE CASCADE,
+                  service_id INTEGER REFERENCES services(id),
+                  doc_type TEXT,
+                  year INTEGER,
+                  folder_count INTEGER NOT NULL DEFAULT 0
+                )''');
+              await d.execute('''
+                CREATE TABLE folders (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  box_id INTEGER NOT NULL REFERENCES boxes(id),
+                  code TEXT UNIQUE,
+                  title TEXT NOT NULL,
+                  service_id INTEGER REFERENCES services(id),
+                  year INTEGER,
+                  doc_type TEXT,
+                  retention_years INTEGER,
+                  notes TEXT,
+                  created_at TEXT NOT NULL
+                )''');
+              await d.execute('''
+                CREATE TABLE audit_log (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  at TEXT NOT NULL,
+                  action TEXT NOT NULL,
+                  detail TEXT
+                )''');
+              await d.execute('CREATE INDEX idx_boxes_service ON boxes(service_id)');
+              await d.execute('CREATE INDEX idx_folders_box ON folders(box_id)');
+            }
+
+            static Future<Map<String, String>> loadSettings() async {
+              final rows = await db.query('settings');
+              return {
+                for (final r in rows) r['name'] as String: r['value'] as String,
+              };
+            }
+
+            static Future<void> saveSettings(Map<String, String> values) async {
+              final batch = db.batch();
+              values.forEach((k, v) => batch.insert(
+                  'settings', {'name': k, 'value': v},
+                  conflictAlgorithm: ConflictAlgorithm.replace));
+              await batch.commit(noResult: true);
+            }
+
+            static Future<void> log(String action, [String detail = '']) =>
+                db.insert('audit_log', {
+                  'at': DateTime.now().toIso8601String(),
+                  'action': action,
+                  'detail': detail,
+                });
+          }
+          EOF
+
+          cat > lib/l10n/strings.dart <<'EOF'
+          const texts = <String, List<String>>{
+            'app': ['SINAL ARCHIVES', 'SINAL ARCHIVES'],
+            'create': ['أنشئ رمز PIN', 'Créez votre code PIN'],
+            'pin': ['الرمز (4 إلى 6 أرقام)', 'Code (4 à 6 chiffres)'],
+            'confirm': ['أعد كتابة الرمز', 'Confirmez le code'],
+            'next': ['التالي', 'Suivant'],
+            'mismatch': ['الرمز قصير أو غير متطابق', 'Code trop court ou différent'],
+            'recovery': ['رمز الاسترجاع', 'Code de récupération'],
+            'recoveryHelp': [
+              'اكتبه في ورقة. تحتاجه إذا نسيت رمز PIN.',
+              'Notez-le sur papier. Il sert si vous oubliez le PIN.'
+            ],
+            'noted': ['كتبته', "C'est noté"],
+            'unlock': ['دخول', 'Entrer'],
+            'enterPin': ['أدخل رمز PIN', 'Code PIN'],
+            'enterRecovery': ['أدخل رمز الاسترجاع', 'Code de récupération'],
+            'wrong': ['رمز خاطئ', 'Code incorrect'],
+            'wait': ['محاولات كثيرة، انتظر 30 ثانية', 'Attendez 30 secondes'],
+            'forgot': ['نسيت الرمز؟', 'Code oublié ?'],
+            'back': ['رجوع', 'Retour'],
+            'home': ['لوحة التحكم', 'Tableau de bord'],
+            'soon': ['قريبا', 'Bientôt'],
+            'inventory': ['جرد الأرشيف', 'Inventaire'],
+            'boxes': ['الملفات والعلب', 'Dossiers et boîtes'],
+            'numbering': ['التصنيف والترقيم', 'Classement et numérotation'],
+            'services': ['المصالح', 'Services'],
+            'digital': ['الأرشيف الرقمي', 'Archives numériques'],
+            'movements': ['الدخول والخروج', 'Entrées et sorties'],
+            'disposal': ['الإتلاف والتقارير والنسخ', 'Élimination et rapports'],
+          };
+          EOF
+
+          cat > lib/widgets/common.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          const blue = Color(0xFF0D47A1);
+
+          Widget page(List<Widget> children) => Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(children: children),
+                ),
+              );
+
+          Widget codeField(TextEditingController c, String label, {int max = 6}) =>
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: TextField(
+                  controller: c,
+                  obscureText: true,
+                  maxLength: max,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                      labelText: label, border: const OutlineInputBorder()),
+                ),
+              );
+          EOF
+
+          cat > lib/app.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter_localizations/flutter_localizations.dart';
+
+          import 'db/app_database.dart';
+          import 'l10n/strings.dart';
+          import 'screens/home_screen.dart';
+          import 'screens/lock_screen.dart';
+          import 'screens/setup_screen.dart';
+          import 'widgets/common.dart';
+
+          class SinalApp extends StatefulWidget {
+            const SinalApp(this.settings, {super.key});
+            final Map<String, String> settings;
+
+            @override
+            State<SinalApp> createState() => AppState();
+          }
+
+          class AppState extends State<SinalApp> with WidgetsBindingObserver {
+            late String lang = widget.settings['lang'] ?? 'ar';
+            bool unlocked = false;
+
+            Map<String, String> get settings => widget.settings;
+            String t(String key) => texts[key]![lang == 'ar' ? 0 : 1];
+
+            @override
+            void initState() {
+              super.initState();
+              WidgetsBinding.instance.addObserver(this);
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.paused) lock();
+            }
+
+            void lock() => setState(() => unlocked = false);
+            void open() => setState(() => unlocked = true);
+            void forgetPin() => setState(() => settings.remove('pin'));
+
+            Future<void> save(Map<String, String> values) async {
+              await AppDatabase.saveSettings(values);
+              settings.addAll(values);
+            }
+
+            void toggleLang() {
+              setState(() => lang = lang == 'ar' ? 'fr' : 'ar');
+              save({'lang': lang});
+            }
+
+            AppBar bar(String title, {bool canLock = false}) => AppBar(
+                  title: Text(t(title)),
+                  actions: [
+                    TextButton(
+                      onPressed: toggleLang,
+                      child: Text(lang == 'ar' ? 'Français' : 'العربية',
+                          style: const TextStyle(color: Colors.white)),
+                    ),
+                    if (canLock)
+                      IconButton(onPressed: lock, icon: const Icon(Icons.lock)),
+                  ],
+                );
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'SINAL ARCHIVES',
+                debugShowCheckedModeBanner: false,
+                locale: Locale(lang),
+                supportedLocales: const [Locale('ar'), Locale('fr')],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                theme: ThemeData(
+                  colorScheme: ColorScheme.fromSeed(seedColor: blue),
+                  appBarTheme: const AppBarTheme(
+                      backgroundColor: blue, foregroundColor: Colors.white),
+                ),
+                home: !settings.containsKey('pin')
+                    ? SetupScreen(this)
+                    : unlocked
+                        ? HomeScreen(this)
+                        : LockScreen(this),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/setup_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../db/app_database.dart';
+          import '../security/pin_hasher.dart';
+          import '../widgets/common.dart';
+
+          class SetupScreen extends StatefulWidget {
+            const SetupScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<SetupScreen> createState() => _SetupState();
+          }
+
+          class _SetupState extends State<SetupScreen> {
+            final pin = TextEditingController();
+            final confirm = TextEditingController();
+            String? recovery;
+            String? error;
+            bool busy = false;
+
+            @override
+            void dispose() {
+              pin.dispose();
+              confirm.dispose();
+              super.dispose();
+            }
+
+            void next() {
+              final ok = pin.text.length >= 4 && pin.text == confirm.text;
+              setState(() {
+                error = ok ? null : 'mismatch';
+                if (ok) recovery = PinHasher.randomDigits(8);
+              });
+            }
+
+            Future<void> finish() async {
+              if (busy) return;
+              setState(() => busy = true);
+              final salt = PinHasher.randomDigits(16);
+              const v = PinHasher.currentVersion;
+              final pinHash = await PinHasher.hashAsync(pin.text, salt, v);
+              final recoveryHash = await PinHasher.hashAsync(recovery!, salt, v);
+              await widget.app.save({
+                'salt': salt,
+                'pin': pinHash,
+                'pinKdf': v,
+                'recovery': recoveryHash,
+                'recoveryKdf': v,
+                'fails': '0',
+              });
+              await AppDatabase.log('setup', 'PIN créé');
+              widget.app.open();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final t = widget.app.t;
+              const big = TextStyle(fontSize: 22);
+              return Scaffold(
+                appBar: widget.app.bar('app'),
+                body: page([
+                  if (recovery == null) ...[
+                    Text(t('create'), style: big),
+                    codeField(pin, t('pin')),
+                    codeField(confirm, t('confirm')),
+                    if (error != null)
+                      Text(t(error!), style: const TextStyle(color: Colors.red)),
+                    const SizedBox(height: 16),
+                    FilledButton(onPressed: next, child: Text(t('next'))),
+                  ] else ...[
+                    Text(t('recovery'), style: big),
+                    const SizedBox(height: 16),
+                    Text(recovery!,
+                        style: const TextStyle(fontSize: 36, letterSpacing: 4)),
+                    const SizedBox(height: 16),
+                    Text(t('recoveryHelp'), textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                        onPressed: busy ? null : finish, child: Text(t('noted'))),
+                  ],
+                ]),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/lock_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../db/app_database.dart';
+          import '../security/pin_hasher.dart';
+          import '../widgets/common.dart';
+
+          class LockScreen extends StatefulWidget {
+            const LockScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            State<LockScreen> createState() => _LockState();
+          }
+
+          class _LockState extends State<LockScreen> {
+            final code = TextEditingController();
+            bool recovering = false;
+            bool busy = false;
+            String? error;
+
+            @override
+            void dispose() {
+              code.dispose();
+              super.dispose();
+            }
+
+            Future<void> submit() async {
+              if (busy) return;
+              final app = widget.app;
+              final s = app.settings;
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now < int.parse(s['lockedUntil'] ?? '0')) {
+                setState(() => error = 'wait');
+                return;
+              }
+              setState(() => busy = true);
+              final field = recovering ? 'recovery' : 'pin';
+              final kdf = s['${field}Kdf'] ?? PinHasher.legacyVersion;
+              final salt = s['salt']!;
+              final h = await PinHasher.hashAsync(code.text, salt, kdf);
+              if (!mounted) return;
+              if (PinHasher.same(h, s[field] ?? '')) {
+                final updates = <String, String>{'fails': '0'};
+                // Migration silencieuse de l'ancien PIN vers PBKDF2.
+                if (!recovering && kdf != PinHasher.currentVersion) {
+                  updates['pin'] = await PinHasher.hashAsync(
+                      code.text, salt, PinHasher.currentVersion);
+                  updates['pinKdf'] = PinHasher.currentVersion;
+                }
+                await app.save(updates);
+                await AppDatabase.log(recovering ? 'recovery' : 'login');
+                if (recovering) {
+                  app.forgetPin();
+                } else {
+                  app.open();
+                }
+                return;
+              }
+              final fails = int.parse(s['fails'] ?? '0') + 1;
+              final blocked = fails % 5 == 0;
+              await app.save({
+                'fails': '$fails',
+                if (blocked) 'lockedUntil': '${now + 30000}',
+              });
+              await AppDatabase.log('login_failed', 'tentative $fails');
+              if (!mounted) return;
+              code.clear();
+              setState(() {
+                busy = false;
+                error = blocked ? 'wait' : 'wrong';
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final t = widget.app.t;
+              return Scaffold(
+                appBar: widget.app.bar('app'),
+                body: page([
+                  const Icon(Icons.lock, size: 64, color: blue),
+                  codeField(code, t(recovering ? 'enterRecovery' : 'enterPin'),
+                      max: recovering ? 8 : 6),
+                  if (error != null)
+                    Text(t(error!), style: const TextStyle(color: Colors.red)),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                      onPressed: busy ? null : submit, child: Text(t('unlock'))),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      recovering = !recovering;
+                      error = null;
+                      code.clear();
+                    }),
+                    child: Text(t(recovering ? 'back' : 'forgot')),
+                  ),
+                ]),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/home_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          import '../app.dart';
+          import '../widgets/common.dart';
+
+          class HomeScreen extends StatelessWidget {
+            const HomeScreen(this.app, {super.key});
+            final AppState app;
+
+            @override
+            Widget build(BuildContext context) {
+              const modules = {
+                'inventory': Icons.list_alt,
+                'boxes': Icons.inventory_2,
+                'numbering': Icons.tag,
+                'services': Icons.apartment,
+                'digital': Icons.description,
+                'movements': Icons.swap_horiz,
+                'disposal': Icons.assessment,
+              };
+              return Scaffold(
+                appBar: app.bar('home', canLock: true),
+                body: GridView.count(
+                  crossAxisCount: 2,
+                  padding: const EdgeInsets.all(12),
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                  children: [
+                    for (final m in modules.entries)
+                      Card(
+                        child: InkWell(
+                          onTap: () => ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(app.t('soon')))),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(m.value, size: 44, color: blue),
+                                const SizedBox(height: 8),
+                                Text(app.t(m.key), textAlign: TextAlign.center),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }
+          }
+          EOF
+
+          cat > test/pin_hasher_test.dart <<'EOF'
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:sinal_archives/security/pin_hasher.dart';
+
+          String hex(List<int> b) =>
+              b.map((e) => e.toRadixString(16).padLeft(2, '0')).join();
+
+          void main() {
+            test('PBKDF2-HMAC-SHA256 : 1 iteration', () {
+              expect(hex(PinHasher.pbkdf2Bytes('password', 'salt', 1)),
+                  '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b');
+            });
+
+            test('PBKDF2-HMAC-SHA256 : 4096 iterations', () {
+              expect(hex(PinHasher.pbkdf2Bytes('password', 'salt', 4096)),
+                  'c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a');
+            });
+
+            test('same compare deux textes', () {
+              expect(PinHasher.same('abc', 'abc'), isTrue);
+              expect(PinHasher.same('abc', 'abd'), isFalse);
+              expect(PinHasher.same('abc', 'ab'), isFalse);
+            });
+
+            test('randomDigits donne seulement des chiffres', () {
+              final s = PinHasher.randomDigits(16);
+              expect(s.length, 16);
+              expect(RegExp(r'^[0-9]+$').hasMatch(s), isTrue);
+            });
+
+            test('ancien et nouveau format sont differents', () {
+              final a = PinHasher.hash('1234', '99', PinHasher.legacyVersion);
+              final b = PinHasher.hash('1234', '99', PinHasher.currentVersion);
+              expect(a == b, isFalse);
+            });
+          }
+          EOF
+
+          git rm -f --ignore-unmatch lib/lib/main.dart
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add -A
+          git commit -m "V9 etape A: structure, migrations, PBKDF2, tests"
+          git push
