@@ -4,6 +4,7 @@ import '../app.dart';
 import '../db/app_database.dart';
 import '../security/pin_hasher.dart';
 import '../widgets/common.dart';
+import '../widgets/pin_pad.dart';
 
 class LockScreen extends StatefulWidget {
   const LockScreen(this.app, {super.key});
@@ -14,19 +15,13 @@ class LockScreen extends StatefulWidget {
 }
 
 class _LockState extends State<LockScreen> {
-  final code = TextEditingController();
+  String entry = '';
   bool recovering = false;
   bool busy = false;
   String? error;
 
-  @override
-  void dispose() {
-    code.dispose();
-    super.dispose();
-  }
-
   Future<void> submit() async {
-    if (busy) return;
+    if (busy || entry.isEmpty) return;
     final app = widget.app;
     final s = app.settings;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -38,14 +33,15 @@ class _LockState extends State<LockScreen> {
     final field = recovering ? 'recovery' : 'pin';
     final kdf = s['${field}Kdf'] ?? PinHasher.legacyVersion;
     final salt = s['salt']!;
-    final h = await PinHasher.hashAsync(code.text, salt, kdf);
+    final code = entry;
+    final h = await PinHasher.hashAsync(code, salt, kdf);
     if (!mounted) return;
     if (PinHasher.same(h, s[field] ?? '')) {
       final updates = <String, String>{'fails': '0'};
       // Migration silencieuse de l'ancien PIN vers PBKDF2.
       if (!recovering && kdf != PinHasher.currentVersion) {
         updates['pin'] = await PinHasher.hashAsync(
-            code.text, salt, PinHasher.currentVersion);
+            code, salt, PinHasher.currentVersion);
         updates['pinKdf'] = PinHasher.currentVersion;
       }
       await app.save(updates);
@@ -65,8 +61,8 @@ class _LockState extends State<LockScreen> {
     });
     await AppDatabase.log('login_failed', 'tentative $fails');
     if (!mounted) return;
-    code.clear();
     setState(() {
+      entry = '';
       busy = false;
       error = blocked ? 'wait' : 'wrong';
     });
@@ -75,26 +71,28 @@ class _LockState extends State<LockScreen> {
   @override
   Widget build(BuildContext context) {
     final t = widget.app.t;
-    return Scaffold(
-      appBar: widget.app.bar('app'),
-      body: page([
-        const Icon(Icons.lock, size: 64, color: blue),
-        codeField(code, t(recovering ? 'enterRecovery' : 'enterPin'),
-            max: recovering ? 8 : 6),
-        if (error != null)
-          Text(t(error!), style: const TextStyle(color: Colors.red)),
-        const SizedBox(height: 16),
-        FilledButton(
-            onPressed: busy ? null : submit, child: Text(t('unlock'))),
-        TextButton(
-          onPressed: () => setState(() {
-            recovering = !recovering;
-            error = null;
-            code.clear();
-          }),
-          child: Text(t(recovering ? 'back' : 'forgot')),
-        ),
-      ]),
-    );
+    return PinShell(app: widget.app, children: [
+      Text(t(recovering ? 'enterRecovery' : 'enterPin'), style: titleStyle),
+      PinPad(
+        value: entry,
+        maxLength: recovering ? 8 : 6,
+        enabled: !busy,
+        onChanged: (v) => setState(() {
+          entry = v;
+          error = null;
+        }),
+        onSubmit: submit,
+      ),
+      if (error != null)
+        Text(t(error!), style: const TextStyle(color: Colors.red)),
+      TextButton(
+        onPressed: () => setState(() {
+          recovering = !recovering;
+          error = null;
+          entry = '';
+        }),
+        child: Text(t(recovering ? 'back' : 'forgot')),
+      ),
+    ]);
   }
 }

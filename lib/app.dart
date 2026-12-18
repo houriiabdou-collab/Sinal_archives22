@@ -6,6 +6,7 @@ import 'l10n/strings.dart';
 import 'screens/home_screen.dart';
 import 'screens/lock_screen.dart';
 import 'screens/setup_screen.dart';
+import 'screens/splash_screen.dart';
 import 'widgets/common.dart';
 
 class SinalApp extends StatefulWidget {
@@ -19,6 +20,7 @@ class SinalApp extends StatefulWidget {
 class AppState extends State<SinalApp> with WidgetsBindingObserver {
   late String lang = widget.settings['lang'] ?? 'ar';
   bool unlocked = false;
+  bool splashDone = false;
 
   Map<String, String> get settings => widget.settings;
   String t(String key) => texts[key]![lang == 'ar' ? 0 : 1];
@@ -40,6 +42,7 @@ class AppState extends State<SinalApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) lock();
   }
 
+  void endSplash() => setState(() => splashDone = true);
   void lock() => setState(() => unlocked = false);
   void open() => setState(() => unlocked = true);
   void forgetPin() => setState(() => settings.remove('pin'));
@@ -67,6 +70,12 @@ class AppState extends State<SinalApp> with WidgetsBindingObserver {
         ],
       );
 
+  Widget currentScreen() {
+    if (!splashDone) return SplashScreen(this);
+    if (!settings.containsKey('pin')) return SetupScreen(this);
+    return unlocked ? HomeScreen(this) : LockScreen(this);
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -80,11 +89,7 @@ class AppState extends State<SinalApp> with WidgetsBindingObserver {
         appBarTheme: const AppBarTheme(
             backgroundColor: blue, foregroundColor: Colors.white),
       ),
-      home: !settings.containsKey('pin')
-          ? SetupScreen(this)
-          : unlocked
-              ? HomeScreen(this)
-              : LockScreen(this),
+      home: currentScreen(),
     );
   }
 }

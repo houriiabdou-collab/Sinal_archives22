@@ -1,26 +1,16 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 const blue = Color(0xFF0D47A1);
+const navy = Color(0xFF0A1F5C);
+const lightBg = Color(0xFFF2F6FD);
 
-Widget page(List<Widget> children) => Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(children: children),
-      ),
-    );
+const blueGradient = BoxDecoration(
+  gradient: LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFF1976D2), navy],
+  ),
+);
 
-Widget codeField(TextEditingController c, String label, {int max = 6}) =>
-    Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: TextField(
-        controller: c,
-        obscureText: true,
-        maxLength: max,
-        keyboardType: TextInputType.number,
-        textAlign: TextAlign.center,
-        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-        decoration: InputDecoration(
-            labelText: label, border: const OutlineInputBorder()),
-      ),
-    );
+const titleStyle =
+    TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: navy);
