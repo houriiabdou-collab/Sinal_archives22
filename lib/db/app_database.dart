@@ -5,11 +5,12 @@ import 'package:sqflite/sqflite.dart';
 class AppDatabase {
   AppDatabase._();
 
-  static const int version = 2;
+  static const int version = 3;
   static late Database db;
 
   static final Map<int, Future<void> Function(Database)> _steps = {
     2: _toV2,
+    3: _toV3,
   };
 
   static Future<void> open() async {
@@ -89,6 +90,99 @@ class AppDatabase {
       )''');
     await d.execute('CREATE INDEX idx_boxes_service ON boxes(service_id)');
     await d.execute('CREATE INDEX idx_folders_box ON folders(box_id)');
+  }
+
+  static Future<void> _toV3(Database d) async {
+    await d.execute('''
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('Admin','Archiviste','Viewer')),
+        pin_hash TEXT NOT NULL,
+        pin_salt TEXT NOT NULL,
+        pin_kdf TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )''');
+    await d.execute('''
+      CREATE TABLE documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        box_id INTEGER REFERENCES boxes(id) ON DELETE SET NULL,
+        folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+        service_id INTEGER REFERENCES services(id),
+        doc_type TEXT NOT NULL,
+        date_from TEXT,
+        date_to TEXT,
+        retention_years INTEGER,
+        retention_end TEXT,
+        status TEXT NOT NULL DEFAULT 'actif',
+        digital_available INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )''');
+    await d.execute('''
+      CREATE TABLE movements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_type TEXT NOT NULL CHECK(item_type IN ('boite','dossier','document')),
+        item_id INTEGER NOT NULL,
+        item_code TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK(direction IN ('sortie','retour')),
+        recipient TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        moved_at TEXT NOT NULL,
+        due_at TEXT,
+        returned_at TEXT,
+        status TEXT NOT NULL DEFAULT 'sorti',
+        created_by TEXT,
+        notes TEXT
+      )''');
+    await d.execute('''
+      CREATE TABLE digital_assets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+        file_name TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        mime_type TEXT,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        checksum TEXT,
+        created_at TEXT NOT NULL
+      )''');
+    await d.execute('''
+      CREATE TABLE retention_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        service_id INTEGER REFERENCES services(id),
+        doc_type TEXT NOT NULL,
+        retention_years INTEGER NOT NULL CHECK(retention_years >= 0),
+        legal_basis TEXT,
+        active INTEGER NOT NULL DEFAULT 1,
+        UNIQUE(service_id, doc_type)
+      )''');
+    await d.execute('''
+      CREATE TABLE disposal_proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+        box_id INTEGER REFERENCES boxes(id) ON DELETE SET NULL,
+        proposal_number TEXT NOT NULL UNIQUE,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'proposed',
+        proposed_by TEXT,
+        approved_by TEXT,
+        approved_at TEXT,
+        minute_number TEXT,
+        minute_path TEXT,
+        performed_at TEXT,
+        created_at TEXT NOT NULL
+      )''');
+    await d.execute('CREATE INDEX idx_documents_code ON documents(code)');
+    await d.execute('CREATE INDEX idx_documents_box ON documents(box_id)');
+    await d.execute('CREATE INDEX idx_documents_service ON documents(service_id)');
+    await d.execute('CREATE INDEX idx_movements_status ON movements(status)');
+    await d.execute('CREATE INDEX idx_disposal_status ON disposal_proposals(status)');
   }
 
   static Future<Map<String, String>> loadSettings() async {
