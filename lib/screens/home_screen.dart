@@ -31,7 +31,7 @@ class _HomeState extends State<HomeScreen> {
   void soon([String? message]) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(
-            content: Text(message == null ? widget.app.t('soon') : message)));
+            content: Text(message ?? widget.app.t('soon')));
   }
 
   void openModule(String module) {

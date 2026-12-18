@@ -28,10 +28,10 @@ class _SettingsState extends State<SettingsScreen> {
       final file = File(
           '${dir.path}/SINAL-ARCHIVES-backup-${DateTime.now().millisecondsSinceEpoch}.json');
       await file.writeAsString(json);
-      await SharePlus.instance.share(ShareParams(
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/json')],
         text: 'Sauvegarde SINAL ARCHIVES',
-        files: [XFile(file.path, mimeType: 'application/json')],
-      ));
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Sauvegarde créée')),
@@ -90,10 +90,10 @@ class _SettingsState extends State<SettingsScreen> {
     final file = File(
         '${dir.path}/SINAL-ARCHIVES-inventaire-${DateTime.now().millisecondsSinceEpoch}.csv');
     await file.writeAsString(buffer.toString());
-    await SharePlus.instance.share(ShareParams(
+    await Share.shareXFiles(
+      [XFile(file.path, mimeType: 'text/csv')],
       text: 'Registre SINAL ARCHIVES',
-      files: [XFile(file.path, mimeType: 'text/csv')],
-    ));
+    );
   }
 
   @override
