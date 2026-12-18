@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Write V9 stage B1 files
+      - name: Write V9 stage B2 files
         run: |
           mkdir -p lib/db lib/l10n lib/widgets lib/screens
 
@@ -57,482 +57,781 @@ jobs:
             'digital': ['الأرشيف الرقمي', 'Archives numériques'],
             'movements': ['الدخول والخروج', 'Entrées et sorties'],
             'disposal': ['الإتلاف والتقارير', 'Élimination et rapports'],
+            'add': ['إضافة', 'Ajouter'],
+            'edit': ['تعديل', 'Modifier'],
+            'save': ['حفظ', 'Enregistrer'],
+            'cancel': ['إلغاء', 'Annuler'],
+            'delete': ['حذف', 'Supprimer'],
+            'confirmDelete': ['هل تريد الحذف؟', 'Confirmer la suppression ?'],
+            'name': ['الاسم', 'Nom'],
+            'code': ['الرمز', 'Code'],
+            'required': ['حقل مطلوب', 'Champ obligatoire'],
+            'empty': ['لا توجد بيانات بعد', 'Aucune donnée pour le moment'],
+            'search': ['بحث...', 'Rechercher...'],
+            'inUse': ['لا يمكن الحذف: المصلحة مستعملة', 'Suppression impossible : service utilisé'],
+            'duplicate': ['هذا الرمز أو الاسم موجود من قبل', 'Ce code ou ce nom existe déjà'],
+            'newBox': ['علبة جديدة', 'Nouvelle boîte'],
+            'boxTitle': ['العنوان', 'Titre'],
+            'service': ['المصلحة', 'Service'],
+            'noService': ['بدون مصلحة', 'Aucun service'],
+            'yearFrom': ['من سنة', 'Année début'],
+            'yearTo': ['إلى سنة', 'Année fin'],
+            'docType': ['نوع الوثائق', 'Type de documents'],
+            'location': ['الموقع', 'Emplacement'],
+            'status': ['الحالة', 'Statut'],
+            'folders': ['ملفات', 'dossiers'],
+            'notes': ['ملاحظات', 'Notes'],
+            'statusActive': ['نشطة', 'Actif'],
+            'statusClosed': ['مغلقة', 'Clôturé'],
+            'statusPending': ['في الانتظار', 'En attente'],
+            'invalidYear': ['سنة غير صحيحة', 'Année invalide'],
+            'boxHasFolders': [
+              'لا يمكن الحذف: العلبة تحتوي على ملفات',
+              'Suppression impossible : la boîte contient des dossiers'
+            ],
           };
           EOF
 
-          cat > lib/widgets/common.dart <<'EOF'
-          import 'package:flutter/material.dart';
-
-          const blue = Color(0xFF0D47A1);
-          const navy = Color(0xFF0A1F5C);
-          const lightBg = Color(0xFFF2F6FD);
-
-          const blueGradient = BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xFF1976D2), navy],
-            ),
-          );
-
-          const titleStyle =
-              TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: navy);
-          EOF
-
-          cat > lib/db/stats.dart <<'EOF'
+          cat > lib/db/services_repo.dart <<'EOF'
           import 'package:sqflite/sqflite.dart';
 
           import 'app_database.dart';
 
-          Future<Map<String, int>> loadCounts() async {
-            final db = AppDatabase.db;
-            final boxes = Sqflite.firstIntValue(
-                    await db.rawQuery('SELECT COUNT(*) FROM boxes')) ??
-                0;
-            final docs = Sqflite.firstIntValue(await db
-                    .rawQuery('SELECT COALESCE(SUM(folder_count), 0) FROM boxes')) ??
-                0;
-            return {'boxes': boxes, 'documents': docs};
+          class ServiceItem {
+            const ServiceItem({this.id, this.code, required this.name});
+
+            final int? id;
+            final String? code;
+            final String name;
+          }
+
+          class ServicesRepo {
+            ServicesRepo._();
+
+            static Future<List<ServiceItem>> all() async {
+              final rows = await AppDatabase.db
+                  .query('services', orderBy: 'name COLLATE NOCASE');
+              return [
+                for (final r in rows)
+                  ServiceItem(
+                    id: r['id'] as int,
+                    code: r['code'] as String?,
+                    name: r['name'] as String,
+                  ),
+              ];
+            }
+
+            /// Retourne null si tout va bien, sinon une clé de texte d'erreur.
+            static Future<String?> save(ServiceItem s) async {
+              final values = <String, Object?>{'code': s.code, 'name': s.name};
+              try {
+                if (s.id == null) {
+                  await AppDatabase.db.insert('services', values);
+                } else {
+                  await AppDatabase.db
+                      .update('services', values, where: 'id = ?', whereArgs: [s.id]);
+                }
+              } on DatabaseException {
+                return 'duplicate';
+              }
+              await AppDatabase.log(s.id == null ? 'service_add' : 'service_edit', s.name);
+              return null;
+            }
+
+            /// Retourne null si supprimé, 'inUse' si le service est encore utilisé.
+            static Future<String?> delete(ServiceItem s) async {
+              final used = Sqflite.firstIntValue(await AppDatabase.db.rawQuery(
+                    'SELECT (SELECT COUNT(*) FROM boxes WHERE service_id = ?) + '
+                    '(SELECT COUNT(*) FROM folders WHERE service_id = ?) + '
+                    '(SELECT COUNT(*) FROM box_contents WHERE service_id = ?)',
+                    [s.id, s.id, s.id],
+                  )) ??
+                  0;
+              if (used > 0) return 'inUse';
+              await AppDatabase.db.delete('services', where: 'id = ?', whereArgs: [s.id]);
+              await AppDatabase.log('service_delete', s.name);
+              return null;
+            }
           }
           EOF
 
-          cat > lib/widgets/pin_pad.dart <<'EOF'
+          cat > lib/db/boxes_repo.dart <<'EOF'
+          import 'package:sqflite/sqflite.dart';
+
+          import 'app_database.dart';
+
+          class BoxItem {
+            const BoxItem({
+              this.id,
+              required this.code,
+              required this.title,
+              this.serviceId,
+              this.serviceName,
+              this.yearFrom,
+              this.yearTo,
+              this.docType,
+              this.location,
+              this.status = 'actif',
+              this.folderCount = 0,
+              this.notes,
+            });
+
+            factory BoxItem.fromRow(Map<String, Object?> r) => BoxItem(
+                  id: r['id'] as int,
+                  code: r['code'] as String,
+                  title: r['title'] as String,
+                  serviceId: r['service_id'] as int?,
+                  serviceName: r['service_name'] as String?,
+                  yearFrom: r['year_from'] as int?,
+                  yearTo: r['year_to'] as int?,
+                  docType: r['doc_type'] as String?,
+                  location: r['location'] as String?,
+                  status: (r['status'] as String?) ?? 'actif',
+                  folderCount: (r['folder_count'] as int?) ?? 0,
+                  notes: r['notes'] as String?,
+                );
+
+            final int? id;
+            final String code;
+            final String title;
+            final int? serviceId;
+            final String? serviceName;
+            final int? yearFrom;
+            final int? yearTo;
+            final String? docType;
+            final String? location;
+            final String status;
+            final int folderCount;
+            final String? notes;
+
+            String get years {
+              if (yearFrom == null && yearTo == null) return '';
+              if (yearFrom != null && yearTo != null && yearFrom != yearTo) {
+                return '$yearFrom - $yearTo';
+              }
+              return '${yearFrom ?? yearTo}';
+            }
+          }
+
+          class BoxesRepo {
+            BoxesRepo._();
+
+            static Future<List<BoxItem>> all({String query = ''}) async {
+              final q = '%${query.trim()}%';
+              final rows = await AppDatabase.db.rawQuery(
+                'SELECT b.*, s.name AS service_name '
+                'FROM boxes b LEFT JOIN services s ON s.id = b.service_id '
+                'WHERE b.code LIKE ? OR b.title LIKE ? '
+                'OR IFNULL(s.name, \'\') LIKE ? OR IFNULL(b.doc_type, \'\') LIKE ? '
+                'ORDER BY b.code COLLATE NOCASE',
+                [q, q, q, q],
+              );
+              return [for (final r in rows) BoxItem.fromRow(r)];
+            }
+
+            static Future<String> nextCode() async {
+              final n = Sqflite.firstIntValue(await AppDatabase.db
+                      .rawQuery('SELECT IFNULL(MAX(id), 0) + 1 FROM boxes')) ??
+                  1;
+              return 'B-${n.toString().padLeft(3, '0')}';
+            }
+
+            /// Retourne null si tout va bien, sinon une clé de texte d'erreur.
+            static Future<String?> save(BoxItem b) async {
+              final values = <String, Object?>{
+                'code': b.code,
+                'title': b.title,
+                'service_id': b.serviceId,
+                'year_from': b.yearFrom,
+                'year_to': b.yearTo,
+                'doc_type': b.docType,
+                'location': b.location,
+                'status': b.status,
+                'folder_count': b.folderCount,
+                'notes': b.notes,
+              };
+              try {
+                if (b.id == null) {
+                  values['created_at'] = DateTime.now().toIso8601String();
+                  await AppDatabase.db.insert('boxes', values);
+                } else {
+                  await AppDatabase.db
+                      .update('boxes', values, where: 'id = ?', whereArgs: [b.id]);
+                }
+              } on DatabaseException {
+                return 'duplicate';
+              }
+              await AppDatabase.log(b.id == null ? 'box_add' : 'box_edit', b.code);
+              return null;
+            }
+
+            /// Retourne null si supprimée, 'boxHasFolders' si elle contient des dossiers.
+            static Future<String?> delete(BoxItem b) async {
+              final n = Sqflite.firstIntValue(await AppDatabase.db.rawQuery(
+                      'SELECT COUNT(*) FROM folders WHERE box_id = ?', [b.id])) ??
+                  0;
+              if (n > 0) return 'boxHasFolders';
+              await AppDatabase.db.delete('boxes', where: 'id = ?', whereArgs: [b.id]);
+              await AppDatabase.log('box_delete', b.code);
+              return null;
+            }
+          }
+          EOF
+
+          cat > lib/screens/services_screen.dart <<'EOF'
           import 'package:flutter/material.dart';
 
           import '../app.dart';
-          import 'common.dart';
+          import '../db/services_repo.dart';
+          import '../widgets/common.dart';
 
-          class PinPad extends StatelessWidget {
-            const PinPad({
-              super.key,
-              required this.value,
-              required this.maxLength,
-              required this.onChanged,
-              required this.onSubmit,
-              this.enabled = true,
-            });
+          class ServicesScreen extends StatefulWidget {
+            const ServicesScreen(this.app, {super.key});
+            final AppState app;
 
-            final String value;
-            final int maxLength;
-            final ValueChanged<String> onChanged;
-            final VoidCallback onSubmit;
-            final bool enabled;
+            @override
+            State<ServicesScreen> createState() => _ServicesState();
+          }
 
-            void _add(String d) {
-              if (value.length < maxLength) onChanged(value + d);
+          class _ServicesState extends State<ServicesScreen> {
+            late Future<List<ServiceItem>> items = ServicesRepo.all();
+
+            String t(String key) => widget.app.t(key);
+
+            void reload() => setState(() => items = ServicesRepo.all());
+
+            Future<void> edit([ServiceItem? s]) async {
+              final name = TextEditingController(text: s?.name ?? '');
+              final code = TextEditingController(text: s?.code ?? '');
+              String? error;
+              await showDialog<void>(
+                context: context,
+                builder: (ctx) => StatefulBuilder(
+                  builder: (ctx, setLocal) => AlertDialog(
+                    title: Text(t(s == null ? 'add' : 'edit')),
+                    content: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: name,
+                          decoration: InputDecoration(
+                              labelText: t('name'), border: const OutlineInputBorder()),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: code,
+                          decoration: InputDecoration(
+                              labelText: t('code'), border: const OutlineInputBorder()),
+                        ),
+                        if (error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(t(error!),
+                                style: const TextStyle(color: Colors.red)),
+                          ),
+                      ],
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: Text(t('cancel')),
+                      ),
+                      FilledButton(
+                        onPressed: () async {
+                          final n = name.text.trim();
+                          if (n.isEmpty) {
+                            setLocal(() => error = 'required');
+                            return;
+                          }
+                          final c = code.text.trim();
+                          final err = await ServicesRepo.save(ServiceItem(
+                            id: s?.id,
+                            code: c.isEmpty ? null : c,
+                            name: n,
+                          ));
+                          if (err != null) {
+                            setLocal(() => error = err);
+                            return;
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                        child: Text(t('save')),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+              if (mounted) reload();
             }
 
-            void _back() {
-              if (value.isNotEmpty) {
-                onChanged(value.substring(0, value.length - 1));
+            Future<void> remove(ServiceItem s) async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(t('confirmDelete')),
+                  content: Text(s.name),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(t('cancel')),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(t('delete')),
+                    ),
+                  ],
+                ),
+              );
+              if (ok != true) return;
+              final err = await ServicesRepo.delete(s);
+              if (!mounted) return;
+              if (err != null) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(t(err))));
+              }
+              reload();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                backgroundColor: lightBg,
+                appBar: AppBar(title: Text(t('services'))),
+                floatingActionButton: FloatingActionButton(
+                  onPressed: () => edit(),
+                  backgroundColor: blue,
+                  foregroundColor: Colors.white,
+                  child: const Icon(Icons.add),
+                ),
+                body: FutureBuilder<List<ServiceItem>>(
+                  future: items,
+                  builder: (context, snap) {
+                    if (snap.hasError) {
+                      return Center(child: Text('${snap.error}'));
+                    }
+                    if (!snap.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final list = snap.data!;
+                    if (list.isEmpty) {
+                      return Center(child: Text(t('empty')));
+                    }
+                    return ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+                      itemCount: list.length,
+                      separatorBuilder: (context, i) => const SizedBox(height: 8),
+                      itemBuilder: (context, i) {
+                        final s = list[i];
+                        return Card(
+                          color: Colors.white,
+                          child: ListTile(
+                            leading: const Icon(Icons.apartment, color: blue),
+                            title: Text(s.name),
+                            subtitle: s.code == null ? null : Text(s.code!),
+                            onTap: () => edit(s),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline, color: Colors.red),
+                              onPressed: () => remove(s),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              );
+            }
+          }
+          EOF
+
+          cat > lib/screens/box_form_screen.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          import '../app.dart';
+          import '../db/boxes_repo.dart';
+          import '../db/services_repo.dart';
+          import '../widgets/common.dart';
+
+          String? _nn(String s) {
+            final v = s.trim();
+            return v.isEmpty ? null : v;
+          }
+
+          class BoxFormScreen extends StatefulWidget {
+            const BoxFormScreen(this.app, {super.key, this.box});
+            final AppState app;
+            final BoxItem? box;
+
+            @override
+            State<BoxFormScreen> createState() => _BoxFormState();
+          }
+
+          class _BoxFormState extends State<BoxFormScreen> {
+            late final code = TextEditingController(text: widget.box?.code ?? '');
+            late final title = TextEditingController(text: widget.box?.title ?? '');
+            late final yearFrom =
+                TextEditingController(text: widget.box?.yearFrom?.toString() ?? '');
+            late final yearTo =
+                TextEditingController(text: widget.box?.yearTo?.toString() ?? '');
+            late final docType = TextEditingController(text: widget.box?.docType ?? '');
+            late final location = TextEditingController(text: widget.box?.location ?? '');
+            late final folders =
+                TextEditingController(text: '${widget.box?.folderCount ?? 0}');
+            late final notes = TextEditingController(text: widget.box?.notes ?? '');
+
+            List<ServiceItem>? services;
+            int? serviceId;
+            String status = 'actif';
+            String? error;
+            bool busy = false;
+
+            String t(String key) => widget.app.t(key);
+
+            @override
+            void initState() {
+              super.initState();
+              serviceId = widget.box?.serviceId;
+              status = widget.box?.status ?? 'actif';
+              ServicesRepo.all().then((list) {
+                if (mounted) setState(() => services = list);
+              });
+              if (widget.box == null) {
+                BoxesRepo.nextCode().then((c) {
+                  if (mounted && code.text.isEmpty) code.text = c;
+                });
               }
             }
 
-            Widget _key(Widget child, VoidCallback onTap,
-                {Color color = Colors.white}) {
+            @override
+            void dispose() {
+              for (final c in [
+                code,
+                title,
+                yearFrom,
+                yearTo,
+                docType,
+                location,
+                folders,
+                notes,
+              ]) {
+                c.dispose();
+              }
+              super.dispose();
+            }
+
+            Future<void> save() async {
+              if (busy) return;
+              final c = code.text.trim();
+              final ti = title.text.trim();
+              if (c.isEmpty || ti.isEmpty) {
+                setState(() => error = 'required');
+                return;
+              }
+              final from = int.tryParse(yearFrom.text.trim());
+              final to = int.tryParse(yearTo.text.trim());
+              bool badYear(String text, int? v) =>
+                  text.trim().isNotEmpty && (v == null || v < 1800 || v > 2200);
+              if (badYear(yearFrom.text, from) ||
+                  badYear(yearTo.text, to) ||
+                  (from != null && to != null && from > to)) {
+                setState(() => error = 'invalidYear');
+                return;
+              }
+              setState(() {
+                busy = true;
+                error = null;
+              });
+              final err = await BoxesRepo.save(BoxItem(
+                id: widget.box?.id,
+                code: c,
+                title: ti,
+                serviceId: serviceId,
+                yearFrom: from,
+                yearTo: to,
+                docType: _nn(docType.text),
+                location: _nn(location.text),
+                status: status,
+                folderCount: int.tryParse(folders.text.trim()) ?? 0,
+                notes: _nn(notes.text),
+              ));
+              if (!mounted) return;
+              if (err != null) {
+                setState(() {
+                  busy = false;
+                  error = err;
+                });
+                return;
+              }
+              Navigator.of(context).pop(true);
+            }
+
+            Future<void> remove() async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(t('confirmDelete')),
+                  content: Text(widget.box!.code),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(t('cancel')),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(t('delete')),
+                    ),
+                  ],
+                ),
+              );
+              if (ok != true) return;
+              final err = await BoxesRepo.delete(widget.box!);
+              if (!mounted) return;
+              if (err != null) {
+                setState(() => error = err);
+                return;
+              }
+              Navigator.of(context).pop(true);
+            }
+
+            Widget field(TextEditingController c, String label,
+                {bool number = false, int lines = 1}) {
               return Padding(
-                padding: const EdgeInsets.all(6),
-                child: Material(
-                  color: color,
-                  elevation: 2,
-                  borderRadius: BorderRadius.circular(18),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: enabled ? onTap : null,
-                    child: SizedBox(width: 76, height: 58, child: Center(child: child)),
+                padding: const EdgeInsets.only(bottom: 12),
+                child: TextField(
+                  controller: c,
+                  maxLines: lines,
+                  keyboardType: number ? TextInputType.number : TextInputType.text,
+                  inputFormatters:
+                      number ? [FilteringTextInputFormatter.digitsOnly] : null,
+                  decoration: InputDecoration(
+                    labelText: label,
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               );
             }
 
-            Widget _digit(String d) => _key(
-                  Text(d,
-                      style: const TextStyle(
-                          fontSize: 26, fontWeight: FontWeight.w600, color: navy)),
-                  () => _add(d),
-                );
-
             @override
             Widget build(BuildContext context) {
-              return Directionality(
-                textDirection: TextDirection.ltr,
-                child: Column(
+              final list = services;
+              return Scaffold(
+                backgroundColor: lightBg,
+                appBar: AppBar(
+                  title: Text(t(widget.box == null ? 'newBox' : 'edit')),
+                  actions: [
+                    if (widget.box != null)
+                      IconButton(
+                        onPressed: remove,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                  ],
+                ),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        for (var i = 0; i < maxLength; i++)
-                          Container(
-                            margin: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 16),
-                            width: 16,
-                            height: 16,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: i < value.length ? blue : Colors.transparent,
-                              border: Border.all(color: blue, width: 2),
+                    field(code, t('code')),
+                    field(title, t('boxTitle')),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: list == null
+                          ? const LinearProgressIndicator()
+                          : DropdownButtonFormField<int?>(
+                              value: serviceId,
+                              decoration: InputDecoration(
+                                labelText: t('service'),
+                                filled: true,
+                                fillColor: Colors.white,
+                                border: const OutlineInputBorder(),
+                              ),
+                              items: [
+                                DropdownMenuItem<int?>(
+                                  value: null,
+                                  child: Text(t('noService')),
+                                ),
+                                for (final s in list)
+                                  DropdownMenuItem<int?>(
+                                    value: s.id,
+                                    child: Text(s.name),
+                                  ),
+                              ],
+                              onChanged: (v) => setState(() => serviceId = v),
                             ),
-                          ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(child: field(yearFrom, t('yearFrom'), number: true)),
+                        const SizedBox(width: 12),
+                        Expanded(child: field(yearTo, t('yearTo'), number: true)),
                       ],
                     ),
-                    for (final row in const [
-                      ['1', '2', '3'],
-                      ['4', '5', '6'],
-                      ['7', '8', '9'],
-                    ])
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [for (final d in row) _digit(d)],
+                    field(docType, t('docType')),
+                    field(location, t('location')),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: DropdownButtonFormField<String>(
+                        value: status,
+                        decoration: InputDecoration(
+                          labelText: t('status'),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: const OutlineInputBorder(),
+                        ),
+                        items: [
+                          DropdownMenuItem(value: 'actif', child: Text(t('statusActive'))),
+                          DropdownMenuItem(value: 'clos', child: Text(t('statusClosed'))),
+                          DropdownMenuItem(
+                              value: 'attente', child: Text(t('statusPending'))),
+                        ],
+                        onChanged: (v) => setState(() => status = v ?? 'actif'),
                       ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        _key(const Icon(Icons.backspace_outlined, color: navy), _back),
-                        _digit('0'),
-                        _key(const Icon(Icons.check, color: Colors.white), onSubmit,
-                            color: blue),
-                      ],
+                    ),
+                    field(folders, t('folders'), number: true),
+                    field(notes, t('notes'), lines: 3),
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(t(error!), style: const TextStyle(color: Colors.red)),
+                      ),
+                    FilledButton(
+                      onPressed: busy ? null : save,
+                      child: Text(t('save')),
                     ),
                   ],
                 ),
               );
             }
           }
-
-          class PinShell extends StatelessWidget {
-            const PinShell({super.key, required this.app, required this.children});
-
-            final AppState app;
-            final List<Widget> children;
-
-            @override
-            Widget build(BuildContext context) {
-              const white = TextStyle(color: Colors.white);
-              return Scaffold(
-                backgroundColor: navy,
-                body: SafeArea(
-                  child: Column(
-                    children: [
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: TextButton(
-                          onPressed: app.toggleLang,
-                          child: Text(app.lang == 'ar' ? 'Français' : 'العربية',
-                              style: white),
-                        ),
-                      ),
-                      const Icon(Icons.inventory_2, size: 56, color: Colors.white),
-                      const SizedBox(height: 8),
-                      const Text('SINAL ARCHIVES',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold)),
-                      Text(app.t('secure'),
-                          style: const TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 16),
-                      Expanded(
-                        child: Container(
-                          width: double.infinity,
-                          decoration: const BoxDecoration(
-                            color: lightBg,
-                            borderRadius:
-                                BorderRadius.vertical(top: Radius.circular(32)),
-                          ),
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(children: children),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-          }
           EOF
 
-          cat > lib/screens/splash_screen.dart <<'EOF'
-          import 'dart:async';
-
+          cat > lib/screens/boxes_screen.dart <<'EOF'
           import 'package:flutter/material.dart';
 
           import '../app.dart';
+          import '../db/boxes_repo.dart';
           import '../widgets/common.dart';
+          import 'box_form_screen.dart';
 
-          class SplashScreen extends StatefulWidget {
-            const SplashScreen(this.app, {super.key});
+          class BoxesScreen extends StatefulWidget {
+            const BoxesScreen(this.app, {super.key});
             final AppState app;
 
             @override
-            State<SplashScreen> createState() => _SplashState();
+            State<BoxesScreen> createState() => _BoxesState();
           }
 
-          class _SplashState extends State<SplashScreen> {
-            Timer? timer;
+          class _BoxesState extends State<BoxesScreen> {
+            final search = TextEditingController();
+            late Future<List<BoxItem>> items = BoxesRepo.all();
 
-            @override
-            void initState() {
-              super.initState();
-              timer = Timer(const Duration(milliseconds: 1800), widget.app.endSplash);
-            }
+            String t(String key) => widget.app.t(key);
 
             @override
             void dispose() {
-              timer?.cancel();
+              search.dispose();
               super.dispose();
+            }
+
+            void reload() => setState(() => items = BoxesRepo.all(query: search.text));
+
+            Future<void> open([BoxItem? box]) async {
+              final saved = await Navigator.of(context).push<bool>(
+                MaterialPageRoute<bool>(
+                  builder: (_) => BoxFormScreen(widget.app, box: box),
+                ),
+              );
+              if (saved == true && mounted) reload();
+            }
+
+            String statusLabel(String s) {
+              const keys = {
+                'actif': 'statusActive',
+                'clos': 'statusClosed',
+                'attente': 'statusPending',
+              };
+              return t(keys[s] ?? 'statusActive');
             }
 
             @override
             Widget build(BuildContext context) {
               return Scaffold(
-                body: Container(
-                  width: double.infinity,
-                  decoration: blueGradient,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(28),
-                        decoration: const BoxDecoration(
-                            shape: BoxShape.circle, color: Colors.white24),
-                        child: const Icon(Icons.inventory_2,
-                            size: 80, color: Colors.white),
+                backgroundColor: lightBg,
+                appBar: AppBar(title: Text(t('boxes'))),
+                floatingActionButton: FloatingActionButton(
+                  onPressed: () => open(),
+                  backgroundColor: blue,
+                  foregroundColor: Colors.white,
+                  child: const Icon(Icons.add),
+                ),
+                body: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                      child: TextField(
+                        controller: search,
+                        onChanged: (_) => reload(),
+                        decoration: InputDecoration(
+                          hintText: t('search'),
+                          prefixIcon: const Icon(Icons.search),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 24),
-                      const Text('SINAL',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 44,
-                              fontWeight: FontWeight.w800)),
-                      const Text('ARCHIVES',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 32,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 3)),
-                      const SizedBox(height: 8),
-                      Text(widget.app.t('tagline'),
-                          style: const TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 48),
-                      const SizedBox(
-                        width: 200,
-                        child: LinearProgressIndicator(
-                            color: Colors.white, backgroundColor: Colors.white24),
+                    ),
+                    Expanded(
+                      child: FutureBuilder<List<BoxItem>>(
+                        future: items,
+                        builder: (context, snap) {
+                          if (snap.hasError) {
+                            return Center(child: Text('${snap.error}'));
+                          }
+                          if (!snap.hasData) {
+                            return const Center(child: CircularProgressIndicator());
+                          }
+                          final list = snap.data!;
+                          if (list.isEmpty) {
+                            return Center(child: Text(t('empty')));
+                          }
+                          return ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+                            itemCount: list.length,
+                            separatorBuilder: (context, i) => const SizedBox(height: 8),
+                            itemBuilder: (context, i) {
+                              final b = list[i];
+                              final info = [
+                                if (b.serviceName != null) b.serviceName!,
+                                if (b.years.isNotEmpty) b.years,
+                                '${b.folderCount} ${t('folders')}',
+                              ].join(' • ');
+                              return Card(
+                                color: Colors.white,
+                                child: ListTile(
+                                  onTap: () => open(b),
+                                  leading: CircleAvatar(
+                                    backgroundColor: blue,
+                                    child: const Icon(Icons.inventory_2,
+                                        color: Colors.white, size: 20),
+                                  ),
+                                  title: Text('${b.code}  ${b.title}'),
+                                  subtitle: Text(info),
+                                  trailing: Text(statusLabel(b.status),
+                                      style: const TextStyle(color: blue)),
+                                ),
+                              );
+                            },
+                          );
+                        },
                       ),
-                      const SizedBox(height: 12),
-                      Text(widget.app.t('loading'),
-                          style: const TextStyle(color: Colors.white)),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               );
-            }
-          }
-          EOF
-
-          cat > lib/screens/setup_screen.dart <<'EOF'
-          import 'package:flutter/material.dart';
-
-          import '../app.dart';
-          import '../db/app_database.dart';
-          import '../security/pin_hasher.dart';
-          import '../widgets/common.dart';
-          import '../widgets/pin_pad.dart';
-
-          class SetupScreen extends StatefulWidget {
-            const SetupScreen(this.app, {super.key});
-            final AppState app;
-
-            @override
-            State<SetupScreen> createState() => _SetupState();
-          }
-
-          class _SetupState extends State<SetupScreen> {
-            String entry = '';
-            String? firstPin;
-            String? recovery;
-            String? error;
-            bool busy = false;
-
-            void submit() {
-              if (entry.length < 4) {
-                setState(() => error = 'short');
-                return;
-              }
-              if (firstPin == null) {
-                setState(() {
-                  firstPin = entry;
-                  entry = '';
-                  error = null;
-                });
-              } else if (firstPin == entry) {
-                setState(() {
-                  recovery = PinHasher.randomDigits(8);
-                  error = null;
-                });
-              } else {
-                setState(() {
-                  firstPin = null;
-                  entry = '';
-                  error = 'mismatch';
-                });
-              }
-            }
-
-            Future<void> finish() async {
-              if (busy) return;
-              setState(() => busy = true);
-              final salt = PinHasher.randomDigits(16);
-              const v = PinHasher.currentVersion;
-              final pinHash = await PinHasher.hashAsync(firstPin!, salt, v);
-              final recoveryHash = await PinHasher.hashAsync(recovery!, salt, v);
-              await widget.app.save({
-                'salt': salt,
-                'pin': pinHash,
-                'pinKdf': v,
-                'recovery': recoveryHash,
-                'recoveryKdf': v,
-                'fails': '0',
-              });
-              await AppDatabase.log('setup', 'PIN créé');
-              widget.app.open();
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              final t = widget.app.t;
-              if (recovery != null) {
-                return PinShell(app: widget.app, children: [
-                  Text(t('recovery'), style: titleStyle),
-                  const SizedBox(height: 16),
-                  Text(recovery!,
-                      style: const TextStyle(
-                          fontSize: 36, letterSpacing: 4, color: blue)),
-                  const SizedBox(height: 16),
-                  Text(t('recoveryHelp'), textAlign: TextAlign.center),
-                  const SizedBox(height: 24),
-                  FilledButton(
-                      onPressed: busy ? null : finish, child: Text(t('noted'))),
-                ]);
-              }
-              return PinShell(app: widget.app, children: [
-                Text(t(firstPin == null ? 'create' : 'confirm'), style: titleStyle),
-                Text(t('pinHint')),
-                PinPad(
-                  value: entry,
-                  maxLength: 6,
-                  onChanged: (v) => setState(() {
-                    entry = v;
-                    error = null;
-                  }),
-                  onSubmit: submit,
-                ),
-                if (error != null)
-                  Text(t(error!), style: const TextStyle(color: Colors.red)),
-              ]);
-            }
-          }
-          EOF
-
-          cat > lib/screens/lock_screen.dart <<'EOF'
-          import 'package:flutter/material.dart';
-
-          import '../app.dart';
-          import '../db/app_database.dart';
-          import '../security/pin_hasher.dart';
-          import '../widgets/common.dart';
-          import '../widgets/pin_pad.dart';
-
-          class LockScreen extends StatefulWidget {
-            const LockScreen(this.app, {super.key});
-            final AppState app;
-
-            @override
-            State<LockScreen> createState() => _LockState();
-          }
-
-          class _LockState extends State<LockScreen> {
-            String entry = '';
-            bool recovering = false;
-            bool busy = false;
-            String? error;
-
-            Future<void> submit() async {
-              if (busy || entry.isEmpty) return;
-              final app = widget.app;
-              final s = app.settings;
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now < int.parse(s['lockedUntil'] ?? '0')) {
-                setState(() => error = 'wait');
-                return;
-              }
-              setState(() => busy = true);
-              final field = recovering ? 'recovery' : 'pin';
-              final kdf = s['${field}Kdf'] ?? PinHasher.legacyVersion;
-              final salt = s['salt']!;
-              final code = entry;
-              final h = await PinHasher.hashAsync(code, salt, kdf);
-              if (!mounted) return;
-              if (PinHasher.same(h, s[field] ?? '')) {
-                final updates = <String, String>{'fails': '0'};
-                // Migration silencieuse de l'ancien PIN vers PBKDF2.
-                if (!recovering && kdf != PinHasher.currentVersion) {
-                  updates['pin'] = await PinHasher.hashAsync(
-                      code, salt, PinHasher.currentVersion);
-                  updates['pinKdf'] = PinHasher.currentVersion;
-                }
-                await app.save(updates);
-                await AppDatabase.log(recovering ? 'recovery' : 'login');
-                if (recovering) {
-                  app.forgetPin();
-                } else {
-                  app.open();
-                }
-                return;
-              }
-              final fails = int.parse(s['fails'] ?? '0') + 1;
-              final blocked = fails % 5 == 0;
-              await app.save({
-                'fails': '$fails',
-                if (blocked) 'lockedUntil': '${now + 30000}',
-              });
-              await AppDatabase.log('login_failed', 'tentative $fails');
-              if (!mounted) return;
-              setState(() {
-                entry = '';
-                busy = false;
-                error = blocked ? 'wait' : 'wrong';
-              });
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              final t = widget.app.t;
-              return PinShell(app: widget.app, children: [
-                Text(t(recovering ? 'enterRecovery' : 'enterPin'), style: titleStyle),
-                PinPad(
-                  value: entry,
-                  maxLength: recovering ? 8 : 6,
-                  enabled: !busy,
-                  onChanged: (v) => setState(() {
-                    entry = v;
-                    error = null;
-                  }),
-                  onSubmit: submit,
-                ),
-                if (error != null)
-                  Text(t(error!), style: const TextStyle(color: Colors.red)),
-                TextButton(
-                  onPressed: () => setState(() {
-                    recovering = !recovering;
-                    error = null;
-                    entry = '';
-                  }),
-                  child: Text(t(recovering ? 'back' : 'forgot')),
-                ),
-              ]);
             }
           }
           EOF
@@ -543,6 +842,8 @@ jobs:
           import '../app.dart';
           import '../db/stats.dart';
           import '../widgets/common.dart';
+          import 'boxes_screen.dart';
+          import 'services_screen.dart';
 
           class HomeScreen extends StatefulWidget {
             const HomeScreen(this.app, {super.key});
@@ -563,12 +864,28 @@ jobs:
               'disposal': Icons.delete_sweep_outlined,
             };
 
-            late final Future<Map<String, int>> counts = loadCounts();
+            late Future<Map<String, int>> counts = loadCounts();
             int tab = 0;
 
             void soon() {
               ScaffoldMessenger.of(context)
                   .showSnackBar(SnackBar(content: Text(widget.app.t('soon'))));
+            }
+
+            Future<void> go(Widget page) async {
+              await Navigator.of(context)
+                  .push<void>(MaterialPageRoute<void>(builder: (_) => page));
+              if (mounted) setState(() => counts = loadCounts());
+            }
+
+            void onModule(String key) {
+              if (key == 'services') {
+                go(ServicesScreen(widget.app));
+              } else if (key == 'boxes') {
+                go(BoxesScreen(widget.app));
+              } else {
+                soon();
+              }
             }
 
             Widget stat(IconData icon, String label, int? value) => Expanded(
@@ -611,8 +928,8 @@ jobs:
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                            colors: [Color(0xFF1976D2), navy]),
+                        gradient:
+                            const LinearGradient(colors: [Color(0xFF1976D2), navy]),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Column(
@@ -638,8 +955,7 @@ jobs:
                           children: [
                             stat(Icons.inventory_2, t('boxesLabel'), data?['boxes']),
                             const SizedBox(width: 8),
-                            stat(Icons.description, t('docsLabel'),
-                                data?['documents']),
+                            stat(Icons.description, t('docsLabel'), data?['documents']),
                           ],
                         );
                       },
@@ -659,7 +975,7 @@ jobs:
                           Card(
                             color: Colors.white,
                             child: InkWell(
-                              onTap: soon,
+                              onTap: () => onModule(m.key),
                               child: Center(
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
@@ -692,8 +1008,7 @@ jobs:
                     NavigationDestination(
                         icon: const Icon(Icons.bar_chart), label: t('navReports')),
                     NavigationDestination(
-                        icon: const Icon(Icons.person_outline),
-                        label: t('navProfile')),
+                        icon: const Icon(Icons.person_outline), label: t('navProfile')),
                   ],
                 ),
               );
@@ -723,6 +1038,7 @@ jobs:
 
           class AppState extends State<SinalApp> with WidgetsBindingObserver {
             late String lang = widget.settings['lang'] ?? 'ar';
+            final navKey = GlobalKey<NavigatorState>();
             bool unlocked = false;
             bool splashDone = false;
 
@@ -747,7 +1063,13 @@ jobs:
             }
 
             void endSplash() => setState(() => splashDone = true);
-            void lock() => setState(() => unlocked = false);
+
+            void lock() {
+              // Ferme les écrans ouverts (services, boîtes...) avant de verrouiller.
+              navKey.currentState?.popUntil((route) => route.isFirst);
+              setState(() => unlocked = false);
+            }
+
             void open() => setState(() => unlocked = true);
             void forgetPin() => setState(() => settings.remove('pin'));
 
@@ -783,6 +1105,7 @@ jobs:
             @override
             Widget build(BuildContext context) {
               return MaterialApp(
+                navigatorKey: navKey,
                 title: 'SINAL ARCHIVES',
                 debugShowCheckedModeBanner: false,
                 locale: Locale(lang),
@@ -804,5 +1127,5 @@ jobs:
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
           git add -A
-          git commit -m "V9 etape B1: splash, clavier PIN, tableau de bord"
+          git commit -m "V9 etape B2: services et boites"
           git push
