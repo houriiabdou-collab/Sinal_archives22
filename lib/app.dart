@@ -23,7 +23,8 @@ class AppState extends State<SinalApp> with WidgetsBindingObserver {
   bool splashDone = false;
 
   Map<String, String> get settings => widget.settings;
-  String t(String key) => texts[key]![lang == 'ar' ? 0 : 1];
+  String t(String key) =>
+      texts[key]?[lang == 'ar' ? 0 : 1] ?? key;
 
   @override
   void initState() {
@@ -57,9 +58,17 @@ class AppState extends State<SinalApp> with WidgetsBindingObserver {
     save({'lang': lang});
   }
 
-  AppBar bar(String title, {bool canLock = false}) => AppBar(
+  AppBar bar(String title,
+          {bool canLock = false, VoidCallback? onSettings}) =>
+      AppBar(
         title: Text(t(title)),
         actions: [
+          if (onSettings != null)
+            IconButton(
+              tooltip: t('settings'),
+              onPressed: onSettings,
+              icon: const Icon(Icons.settings),
+            ),
           TextButton(
             onPressed: toggleLang,
             child: Text(lang == 'ar' ? 'Français' : 'العربية',

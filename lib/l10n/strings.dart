@@ -31,6 +31,7 @@ const texts = <String, List<String>>{
   'navReports': ['تقارير', 'Rapports'],
   'navProfile': ['الملف', 'Profil'],
   'soon': ['قريبا', 'Bientôt'],
+  'settings': ['الإعدادات', 'Paramètres'],
   'inventory': ['جرد الأرشيف', 'Inventaire'],
   'boxes': ['الملفات والعلب', 'Boîtes et dossiers'],
   'numbering': ['التصنيف والترقيم', 'Classement et numérotation'],

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../db/stats.dart';
 import '../widgets/common.dart';
+import 'modules_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen(this.app, {super.key});
@@ -26,9 +28,16 @@ class _HomeState extends State<HomeScreen> {
   late final Future<Map<String, int>> counts = loadCounts();
   int tab = 0;
 
-  void soon() {
+  void soon([String? message]) {
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(widget.app.t('soon'))));
+        .showSnackBar(SnackBar(
+            content: Text(message ?? widget.app.t('soon')));
+  }
+
+  void openModule(String module) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ModuleScreen(widget.app, module),
+    ));
   }
 
   Widget stat(IconData icon, String label, int? value) => Expanded(
@@ -64,7 +73,13 @@ class _HomeState extends State<HomeScreen> {
     final t = widget.app.t;
     return Scaffold(
       backgroundColor: lightBg,
-      appBar: widget.app.bar('app', canLock: true),
+      appBar: widget.app.bar(
+        'app',
+        canLock: true,
+        onSettings: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => SettingsScreen(widget.app)),
+        ),
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -119,7 +134,7 @@ class _HomeState extends State<HomeScreen> {
                 Card(
                   color: Colors.white,
                   child: InkWell(
-                    onTap: soon,
+                    onTap: () => openModule(m.key),
                     child: Center(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -140,7 +155,9 @@ class _HomeState extends State<HomeScreen> {
         selectedIndex: tab,
         onDestinationSelected: (i) {
           setState(() => tab = i);
-          if (i != 0) soon();
+          if (i == 1) openModule('inventory');
+          if (i == 2) openModule('disposal');
+          if (i == 3) openModule('services');
         },
         destinations: [
           NavigationDestination(
